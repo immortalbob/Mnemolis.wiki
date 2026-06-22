@@ -12,6 +12,7 @@ This wiki holds the deep-dive material that doesn't belong in the [README](https
 - **[First-Time Setup](First-Time-Setup)** — full stack vs. Mnemolis-only install paths, the actual order of operations, and the things that bite people on a first install
 - **[Configuration Reference](Configuration-Reference)** — every environment variable, grouped by what it actually controls, with the reasoning behind each default, including optional API key authentication
 - **[Home Assistant Integration](Home-Assistant-Integration)** — token setup, the analytical queries the `ha` source handles beyond HA's own built-in intents, and how it participates in fusion
+- **[Known Limitations](Known-Limitations)** — a single, honest list of what Mnemolis doesn't do well, written for evaluating fit before diving into mechanism pages
 - **[Troubleshooting](Troubleshooting)** — the real problems found and fixed this project's life, indexed by symptom (start here if something's broken)
 
 ## Core Concepts
