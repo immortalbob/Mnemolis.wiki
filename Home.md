@@ -48,7 +48,7 @@ This wiki holds the deep-dive material that doesn't belong in the [README](https
 
 These pages exist because the lessons are genuinely worth keeping, not just because something broke once. Each one is a real investigation — root cause traced, fix verified against production data, sometimes with a second bug found in the first fix.
 
-- **[The Proper-Noun-Pair Saga](The-Proper-Noun-Pair-Saga)** — four distinct, sequential bugs in one piece of logic protecting "Iran and Israel" style phrases from incorrect splitting
+- **[The Proper-Noun-Pair Saga](The-Proper-Noun-Pair-Saga)** — five distinct bugs in one piece of logic protecting "Iran and Israel" style phrases from incorrect splitting
 - **[The Discourse-Framing Investigation](The-Discourse-Framing-Investigation)** — why "everyone's obsessed with X" queries routed past Kiwix, and why the fix needed two separate parts
 - **[The SearXNG Timeout Lesson](The-SearXNG-Timeout-Lesson)** — a correctly-edited config file that silently didn't take effect, and how `/health` caught it
 - **[The Recursion Design Bug](The-Recursion-Design-Bug)** — how an over-cautious depth counter in conditional detection blocked its own necessary logic, and the simpler design that replaced it
