@@ -37,10 +37,22 @@ A deliberate, full read of every file in `app/`, top to bottom — specifically 
 
 `mcp_server.py`, `query_expansion.py`, and `searxng.py` were read with the same scrutiny and came back genuinely clean — a real, useful outcome in its own right, confirming prior work in those files holds up.
 
-## Documentation Restructuring — in progress
+## Documentation Restructuring — complete
 
-- 🔄 This wiki
-- ⬜ The README stays lean going forward — deep-dive material gets added here instead of growing the README further
+- ✅ Full wiki review — every page checked against actual current code, factual drift fixed, user-useful information reordered to lead before mechanism detail
+- ✅ README restructured — a "Why Mnemolis" section added before the feature list, `Architecture`'s deep-dive diagrams moved after installation/configuration, `MCP` moved up near `Integrations`, several stale facts and one broken anchor link fixed
+- ✅ First real benchmark run since v3.17.0, covering the entire battle-testing and bulletproofing campaign — aggregated median held at 24ms across roughly 25 releases, with two honest findings reported (one now traced to a real cause, one still genuinely open)
+
+## Config-Completeness Audit — complete
+
+A systematic search across every file in `app/` for hardcoded values a real homelab deployment might genuinely want to tune, rather than a hunt for bugs. 16 new settings added, including one that directly undermined existing documentation:
+
+- ✅ `SEARXNG_REQUEST_TIMEOUT_SECONDS` — Mnemolis's own client-side timeout was hardcoded shorter than the timeout the README's own [SearXNG Timeout Lesson](The-SearXNG-Timeout-Lesson) tells people to configure on the SearXNG side, meaning that documented fix wouldn't have fully worked
+- ✅ The actual, central multi-book fusion threshold, previously hardcoded despite being documented in 3 places as the real mechanism
+- ✅ All 8 per-source result cache TTLs and the routing cache TTL, previously presented as deliberate, reasoned defaults but impossible to actually adjust
+- ✅ Kiwix article truncation length, web/news scoring's raw-result budget, query expansion's minimum word count, and the snapshot job staleness grace multiplier
+
+Full detail in [Configuration Reference](Configuration-Reference) and [Caching](Caching).
 
 ## Known limitations (tracked, accepted, not blocking)
 
