@@ -20,6 +20,7 @@ Three real gaps, found through deliberate review rather than reported failures, 
 - ✅ Fallback visibility in `/logs/stats`
 - ✅ Routing cache size bounding + visibility in `/health`
 - ✅ Background snapshot job health
+- ✅ Adversarial self-testing — see [Adversarial Self-Testing](Adversarial-Self-Testing)
 
 Full mechanism detail for the operational maturity work lives in [Health & Observability](Health-and-Observability) and [Caching](Caching).
 
@@ -37,22 +38,10 @@ A deliberate, full read of every file in `app/`, top to bottom — specifically 
 
 `mcp_server.py`, `query_expansion.py`, and `searxng.py` were read with the same scrutiny and came back genuinely clean — a real, useful outcome in its own right, confirming prior work in those files holds up.
 
-## Documentation Restructuring — complete
+## Documentation Restructuring — in progress
 
-- ✅ Full wiki review — every page checked against actual current code, factual drift fixed, user-useful information reordered to lead before mechanism detail
-- ✅ README restructured — a "Why Mnemolis" section added before the feature list, `Architecture`'s deep-dive diagrams moved after installation/configuration, `MCP` moved up near `Integrations`, several stale facts and one broken anchor link fixed
-- ✅ First real benchmark run since v3.17.0, covering the entire battle-testing and bulletproofing campaign — aggregated median held at 24ms across roughly 25 releases, with two honest findings reported (one now traced to a real cause, one still genuinely open)
-
-## Config-Completeness Audit — complete
-
-A systematic search across every file in `app/` for hardcoded values a real homelab deployment might genuinely want to tune, rather than a hunt for bugs. 16 new settings added, including one that directly undermined existing documentation:
-
-- ✅ `SEARXNG_REQUEST_TIMEOUT_SECONDS` — Mnemolis's own client-side timeout was hardcoded shorter than the timeout the README's own [SearXNG Timeout Lesson](The-SearXNG-Timeout-Lesson) tells people to configure on the SearXNG side, meaning that documented fix wouldn't have fully worked
-- ✅ The actual, central multi-book fusion threshold, previously hardcoded despite being documented in 3 places as the real mechanism
-- ✅ All 8 per-source result cache TTLs and the routing cache TTL, previously presented as deliberate, reasoned defaults but impossible to actually adjust
-- ✅ Kiwix article truncation length, web/news scoring's raw-result budget, query expansion's minimum word count, and the snapshot job staleness grace multiplier
-
-Full detail in [Configuration Reference](Configuration-Reference) and [Caching](Caching).
+- 🔄 This wiki
+- ⬜ The README stays lean going forward — deep-dive material gets added here instead of growing the README further
 
 ## Known limitations (tracked, accepted, not blocking)
 
@@ -67,8 +56,6 @@ These are real, understood boundaries — not bugs waiting for a fix, but delibe
 These two are deliberately framed differently from everything else on this page. They're permitted to fail; "found nothing interesting" or "didn't pan out" are acceptable, informative outcomes here, not wasted effort.
 
 **Cross-Source Temporal Pattern Detection** — extend the [snapshot engine](Snapshot-Engine-and-Changes) to surface correlations *across* sources over time, not just per-source diffs. Recurring timing relationships between events (a door event consistently preceding a motion event, a particular weather shift consistently preceding a service hiccup) — closer to lightweight pattern-mining than search. Buildable on infrastructure that already exists; the actual risk is finding nothing beyond noise, which is a fine, honest result.
-
-**Adversarial Self-Testing** — a background job (reusing the same `apscheduler` infrastructure the snapshot engine already runs on) that periodically generates messy, compound, edge-case-shaped queries via the local LLM — seeded with the actual patterns that broke things during this project's testing history — runs them through the real pipeline, and logs results for periodic review. Institutionalizes the adversarial megaquery testing approach that found most of the bugs documented in [Design History](Home#design-history-real-bugs-real-fixes), instead of relying on someone doing it by hand each time. Open design question worth solving first: what makes a generated query actually useful versus trivial.
 
 ## Tabled, revisit in ~1 year
 
