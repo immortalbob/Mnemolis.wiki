@@ -1,72 +1,254 @@
-# Fusion
+"""
+Mnemolis Fusion Source
+Queries multiple sources concurrently and merges results.
+"""
+import logging
+import concurrent.futures
+from app.config import settings
 
-Fusion is what happens when [Routing](Routing) decides a question genuinely needs more than one [Source](Sources). It queries every chosen source concurrently, waits for them with a real timeout, filters out anything that failed or came back empty, deduplicates overlapping content, and merges what's left into one coherent response.
+_LOGGER = logging.getLogger(__name__)
 
-## How a fusion query actually runs
 
-```text
-   Routing decides: ["kiwix", "web", "news"]
-                      │
-                      ▼
-        Validate & deduplicate source names
-        (cap at FUSION_MAX_SOURCES, default 4)
-                      │
-                      ▼
-        Query ALL sources CONCURRENTLY
-        (ThreadPoolExecutor, one worker per source)
-        Each call bounded by FUSION_TIMEOUT_SECONDS
-                      │
-                      ▼
-        Filter: keep only successful,
-        non-empty results
-                      │
-            ┌─────────┴─────────┐
-            ▼                   ▼
-      Zero survived      One survived       Two+ survived
-            │                   │                   │
-            ▼                   ▼                   ▼
-  "No results returned   Return it directly,   Deduplicate overlapping
-   from any source in    no header — a single  content (60%+ sentence
-   fusion query."        source's own answer   overlap = redundant)
-                          doesn't need fusion          │
-                          framing                      ▼
-                                              Truncate each to
-                                              FUSION_MAX_CHARS_PER_SOURCE
-                                                        │
-                                                        ▼
-                                              Merge consecutive same-
-                                              source results into one
-                                              block (see below)
-                                                        │
-                                                        ▼
-                                              Join with "[SOURCE — LABEL]"
-                                              headers and --- separators
-```
+def _looks_empty(result: str) -> bool:
+    """Check if a result is empty or an error."""
+    if not result:
+        return True
+    result_lower = result.lower()
+    empty_phrases = [
+        "no results found", "no recent articles", "not yet implemented",
+        "could not fetch", "no books available", "could not determine",
+        "not configured", "could not connect", "error:",
+    ]
+    return any(phrase in result_lower for phrase in empty_phrases)
 
-Concurrency matters here for a real, practical reason: querying `kiwix`, `web`, and `news` one after another would mean waiting for the slowest one three separate times. Running them in a thread pool means the total wait is roughly as long as the *single slowest* source, not the sum of all of them — meaningful when `kiwix` disambiguation or `web`'s query expansion can each independently take a couple seconds on a cold cache.
 
-## Why single-source results skip the header
+def _truncate(result: str, max_chars: int | None = None) -> str:
+    """Truncate a result to max_chars, preserving whole lines.
+    Defaults to settings.fusion_max_chars_per_source when not specified."""
+    if max_chars is None:
+        max_chars = settings.fusion_max_chars_per_source
+    if len(result) <= max_chars:
+        return result
+    truncated = result[:max_chars]
+    # Cut at last newline to avoid mid-line truncation
+    last_newline = truncated.rfind("\n")
+    if last_newline > max_chars // 2:
+        truncated = truncated[:last_newline]
+    return truncated.rstrip() + "\n…"
 
-If only one source actually returned something usable, fusion returns that result directly — no `[KIWIX — ...]` wrapper, no `---` separator. The header exists to stop a multi-section response from being misread as one continuous block (so an LLM consuming the merged text doesn't, say, infer a news article's location applies to the forecast section sitting right next to it). When there's only one section, there's nothing to disambiguate between, so the header would just be visual noise.
 
-## Deduplication
+def _deduplicate(results: dict[str, str]) -> dict[str, str]:
+    """Remove sources whose content is substantially contained in another source's result.
+    
+    Checks sentence-level overlap — if 60%+ of a source's sentences already
+    appear in a longer result, drop it as redundant.
+    """
+    if len(results) <= 1:
+        return results
 
-Fusion results sometimes overlap heavily — a Kiwix article and a web search result can both be substantially about the same thing. `_deduplicate()` checks sentence-level overlap between sources and drops one if 60%+ of its sentences already appear, in substance, in a longer result from another source. This keeps fusion responses from repeating the same information twice under two different headers.
+    def sentences(text: str) -> set[str]:
+        return {
+            s.strip().lower() for s in text.replace("\n", ". ").split(".")
+            if len(s.strip()) > 20
+        }
 
-## The `[FUSION — FUSION]` bug, and why it kept coming back
+    sources = list(results.keys())
+    keep = set(sources)
 
-`fusion.search()` itself never produces a literal `"fusion"` string as a source name inside its own header-building — `_format_header()` just upper-cases whatever source name it's given and looks up a descriptive label. The bug lived entirely in *callers* of fusion's output, specifically anywhere that takes an already-merged fusion result and wraps it in *another* header.
+    for i, s1 in enumerate(sources):
+        if s1 not in keep:
+            continue
+        for s2 in sources[i+1:]:
+            if s2 not in keep:
+                continue
+            sents1 = sentences(results[s1])
+            sents2 = sentences(results[s2])
+            if not sents1 or not sents2:
+                continue
+            # Check if s2 is mostly contained in s1
+            overlap = len(sents1 & sents2)
+            if overlap / len(sents2) >= 0.6:
+                _LOGGER.info("Fusion: dropping '%s' as redundant with '%s'", s2, s1)
+                keep.discard(s2)
+            elif overlap / len(sents1) >= 0.6:
+                _LOGGER.info("Fusion: dropping '%s' as redundant with '%s'", s1, s2)
+                keep.discard(s1)
 
-This happened because `route_with_source()` can itself report `"fusion"` as the overall source for a result that's already internally self-headered (each contributing source has its own `[SOURCE — LABEL]` baked in already). A caller that doesn't check for this and blindly does `f"{_format_header(resolved_source)}\n{result}"` produces a literal `[FUSION — FUSION]` wrapped around content that's already correctly labeled section by section.
+    return {s: r for s, r in results.items() if s in keep}
 
-This exact bug was found and fixed **twice** in this project's history — once in [Query Decomposition](Query-Decomposition)'s original merge loop, and a second time at a brand-new call site added for [Conditional Query Detection](Conditional-Query-Detection)'s remainder-merging feature, which hadn't existed yet when the first fix shipped. The fix is the same both times: check whether the source being wrapped is literally the string `"fusion"`, and if so, pass the result through unwrapped rather than double-headering it. Worth remembering as a real, recurring footgun any time new code merges multiple `route_with_source()` outputs together — the check has to be applied at every merge site individually, since there's no single chokepoint that catches it automatically.
 
-## Configuration
+def _merge_same_source(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Merge consecutive results from the same source into one block.
 
-| Setting | Default | What it actually controls |
-|---------|---------|----------------------------|
-| `FUSION_MAX_SOURCES` | 4 | Hard cap on how many sources one fusion query can touch, regardless of how many routing decided on |
-| `FUSION_MAX_CHARS_PER_SOURCE` | 1500 | Per-source truncation before merging — keeps one verbose source from drowning out the others in the final response |
-| `FUSION_TIMEOUT_SECONDS` | 15 | How long any single source gets before fusion gives up on it and moves on without it |
+    Genuinely shared with app/router.py's _merge_decomposed_parts(),
+    which used to carry a byte-for-byte identical copy of this exact
+    logic — found during a deliberate complexity-investigation pass on
+    this function. router.py already imports this module directly
+    (it calls fusion.search() for internal multi-source dispatch), so
+    this is the safe import direction; fusion.py never imports from
+    router.py, avoiding a circular import the reverse direction would
+    create."""
+    if not parts:
+        return parts
+    merged = []
+    current_source, current_result = parts[0]
+    for source, result in parts[1:]:
+        if source == current_source:
+            current_result = current_result.rstrip() + "\n\n" + result.lstrip()
+        else:
+            merged.append((current_source, current_result))
+            current_source, current_result = source, result
+    merged.append((current_source, current_result))
+    return merged
 
-See [Confidence-Aware Fusion](Confidence-Aware-Fusion) for how `web` and `news` results are scored *before* they ever reach fusion's deduplication step, and [Multi-Book Fusion](Multi-Book-Fusion) for the Kiwix-specific case of fusing across more than one ZIM book.
+
+_HEADER_LABELS = {
+    "kiwix": "ENCYCLOPEDIC KNOWLEDGE — UNRELATED TO OTHER SECTIONS BELOW",
+    "forecast": "WEATHER FORECAST FOR YOUR CONFIGURED HOME LOCATION",
+    "news": "RECENT NEWS HEADLINES — GENERAL, NOT LOCATION-SPECIFIC UNLESS STATED",
+    "web": "LIVE WEB SEARCH RESULTS",
+    "uptime": "YOUR HOMELAB SERVICE STATUS",
+    "ha": "YOUR HOME ASSISTANT ENTITY STATES",
+    "changes": "DETECTED CHANGES SINCE LAST SNAPSHOT",
+}
+
+
+def _format_header(source: str) -> str:
+    """Build a fusion section header. Includes a descriptive label to prevent
+    the LLM from cross-referencing unrelated sections (e.g. inferring location
+    from a news article when reading the forecast section)."""
+    label = _HEADER_LABELS.get(source, source.upper())
+    return f"[{source.upper()} — {label}]"
+
+
+def search(query: str, sources: list[str] | None = None) -> str:
+    """
+    Query multiple sources concurrently and merge results.
+
+    Args:
+        query: The search query
+        sources: List of source names to query. If None, uses default ["kiwix", "web"]
+
+    Returns:
+        Merged result string with source attribution headers.
+        If only one source succeeds, returns its result directly without a header.
+    """
+    # Import here to avoid circular imports
+    from app.router import SOURCE_MAP
+
+    if not sources:
+        sources = ["kiwix", "web"]
+
+    # Validate and deduplicate
+    valid = []
+    seen = set()
+    for s in sources:
+        if s == "fusion":
+            _LOGGER.warning("Fusion source cannot reference itself — skipping")
+            continue
+        if s not in SOURCE_MAP:
+            _LOGGER.warning("Unknown source '%s' in fusion request — skipping", s)
+            continue
+        if s not in seen:
+            valid.append(s)
+            seen.add(s)
+
+    if not valid:
+        return "No valid sources specified for fusion query."
+
+    max_sources = settings.fusion_max_sources
+    if len(valid) > max_sources:
+        _LOGGER.warning(
+            "Fusion request has %d sources, capping at %d",
+            len(valid), max_sources
+        )
+        valid = valid[:max_sources]
+
+    _LOGGER.info("Fusion query: '%s' sources=%s", query[:50], valid)
+
+    # Query all sources concurrently
+    fusion_timeout = settings.fusion_timeout_seconds
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(valid)) as executor:
+        futures = {
+            executor.submit(SOURCE_MAP[s], query): s
+            for s in valid
+        }
+        try:
+            for future in concurrent.futures.as_completed(futures, timeout=fusion_timeout):
+                source = futures[future]
+                try:
+                    result = future.result(timeout=fusion_timeout)
+                    results[source] = result
+                    _LOGGER.info("Fusion: source '%s' returned %d chars", source, len(result))
+                except concurrent.futures.TimeoutError:
+                    _LOGGER.warning("Fusion: source '%s' timed out", source)
+                    results[source] = None
+                except Exception as e:
+                    _LOGGER.warning("Fusion: source '%s' failed: %s", source, e)
+                    results[source] = None
+        except concurrent.futures.TimeoutError:
+            # Found via a deliberate complexity-investigation pass: this
+            # is as_completed()'s OWN overall timeout, distinct from the
+            # per-future future.result(timeout=...) timeout caught
+            # inside the loop above. as_completed() raises this for the
+            # entire iteration once the deadline passes, regardless of
+            # how many individual futures had already completed — and
+            # since this was previously uncaught here, a single slow
+            # source mixed with a fast one crashed the ENTIRE fusion
+            # call, discarding the fast source's genuinely successful
+            # result along with it, even though that data already
+            # existed and was sitting in `results`. This directly
+            # undermined fusion's own documented graceful-degradation
+            # design — "filters empty or failed results... if only one
+            # source returns results, it is returned directly" — by
+            # turning a partial success into a total, opaque failure
+            # instead. Any future not already in `results` by the time
+            # this fires is genuinely still running past the deadline;
+            # mark it as failed without losing whatever real results
+            # were already gathered before the timeout.
+            _LOGGER.warning("Fusion: overall timeout reached, %d source(s) still running", len(futures) - len(results))
+            for future, source in futures.items():
+                if source not in results:
+                    results[source] = None
+
+    # Filter successful non-empty results — preserve original source order
+    successful = {
+        s: r for s in valid
+        if (r := results.get(s)) and not _looks_empty(r)
+    }
+
+    if not successful:
+        return "No results returned from any source in fusion query."
+
+    # Single successful source — return directly without header
+    if len(successful) == 1:
+        source, result = next(iter(successful.items()))
+        _LOGGER.info("Fusion: only '%s' returned results, returning directly", source)
+        return result
+
+    # Deduplicate — drop sources whose content is mostly covered by another
+    successful = _deduplicate(successful)
+
+    if len(successful) == 1:
+        source, result = next(iter(successful.items()))
+        return result
+
+    # Truncate verbose results before merging
+    truncated = {s: _truncate(r) for s, r in successful.items()}
+
+    # Build parts list preserving source order
+    parts = [(s, truncated[s]) for s in valid if s in truncated]
+
+    # Merge consecutive same-source results (fixes duplicate [HA] from decomposition)
+    parts = _merge_same_source(parts)
+
+    merged = "\n\n---\n\n".join(
+        f"{_format_header(source)}\n{result}" for source, result in parts
+    )
+
+    _LOGGER.info(
+        "Fusion: merged %d sources for query '%s'",
+        len(parts), query[:50]
+    )
+    return merged
